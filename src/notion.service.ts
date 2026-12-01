@@ -379,6 +379,7 @@ async function getDataWC(abstractSaleRepo: Repository<AbstractSale>, companiesRe
 
 		if (!sales || !sales.length) continue
 		for (const sale of sales) {
+			if (sale.type === 4) continue
 			if (!sale.aclId) continue
 			if (!sale.warehouseId) continue
 
