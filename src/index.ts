@@ -1507,8 +1507,8 @@ app.route('c3-proxy', proxyC3Controller)
 app.route('openai-proxy', proxyOpenaiController)
 app.route('starsoft', starsoftController)
 
-export default {
+Bun.serve({
 	port: process.env.PORT || 3000,
 	fetch: app.fetch,
 	idleTimeout: 240
-}
+});
