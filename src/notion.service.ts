@@ -373,7 +373,8 @@ async function getDataWC(abstractSaleRepo: Repository<AbstractSale>, companiesRe
 				amount: true,
 				warehouseId: true,
 				aclId: true,
-				createdAt: true
+				createdAt: true,
+				type: true		
 			}
 		})
 
