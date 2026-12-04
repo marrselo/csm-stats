@@ -374,13 +374,15 @@ async function getDataWC(abstractSaleRepo: Repository<AbstractSale>, companiesRe
 				warehouseId: true,
 				aclId: true,
 				createdAt: true,
-				type: true		
+				type: true,
+				state: true
 			}
 		})
 
 		if (!sales || !sales.length) continue
 		for (const sale of sales) {
 			if (sale.type === 4) continue
+			if (sale.state === 3 || sale.state === 5) continue
 			if (!sale.aclId) continue
 			if (!sale.warehouseId) continue
 
