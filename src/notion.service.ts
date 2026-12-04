@@ -1,5 +1,5 @@
 import { Between, MoreThanOrEqual, Repository } from 'typeorm'
-import { AbstractSale } from './abstract-sale/sale-abstract.entity'
+import { SalDocuments } from './csm-sale/csm-sale.entity'
 import { ComCompanies } from './csm-company/csm-company.entity'
 import { getDatasource } from './datasources'
 import { groupByNodes } from './acl-companies.service'
@@ -310,7 +310,7 @@ async function getNotionCompaniesMap() {
 	return notionCompaniesMap
 }
 
-async function getDataWC(abstractSaleRepo: Repository<AbstractSale>, companiesRepo: Repository<ComCompanies>) {
+async function getDataWC(salesRepo: Repository<SalDocuments>, companiesRepo: Repository<ComCompanies>) {
 	const limitDate = new Date()
 	limitDate.setDate(limitDate.getDate() - 30)
 	const limitDateTs = limitDate.getTime()
@@ -323,7 +323,7 @@ async function getDataWC(abstractSaleRepo: Repository<AbstractSale>, companiesRe
 		}
 	})
 
-	const companiesMap = new Map(companies.map((c) => [c.aclId, c]))
+	const companiesMap = new Map(companies.map((c) => [c.id, c]))
 
 	const warehousesSalesMap: Map<string, { uid: string; amount: number; quantity: number; lastSaleTs: number }> =
 		new Map()
@@ -332,9 +332,9 @@ async function getDataWC(abstractSaleRepo: Repository<AbstractSale>, companiesRe
 
 	const chunkSize = 50000
 
-	const firstSale = await abstractSaleRepo.findOne({
+	const firstSale = await salesRepo.findOne({
 		where: {
-			createdAt: MoreThanOrEqual(limitDate.getTime())
+			creationDateNumber: MoreThanOrEqual(limitDateTs)
 		},
 		select: { id: true },
 		order: { id: 'ASC' }
@@ -344,7 +344,7 @@ async function getDataWC(abstractSaleRepo: Repository<AbstractSale>, companiesRe
 		throw new Error('MISSING_FIRST_SALE')
 	}
 
-	const lastSale = await abstractSaleRepo.findOne({
+	const lastSale = await salesRepo.findOne({
 		where: {},
 		select: { id: true },
 		order: { id: 'DESC' }
@@ -367,27 +367,28 @@ async function getDataWC(abstractSaleRepo: Repository<AbstractSale>, companiesRe
 		const fromId = i * chunkSize + firstId
 		const toId = Math.floor(chunksCount) === i ? lastId : i * chunkSize + chunkSize + firstId - 1
 
-		const sales = await abstractSaleRepo.find({
+		const sales = await salesRepo.find({
 			where: { id: Between(fromId, toId) },
 			select: {
 				amount: true,
 				warehouseId: true,
-				aclId: true,
-				createdAt: true,
-				type: true,
-				state: true
+				companyId: true,
+				creationDateNumber: true,
+				salTypeDocumentId: true,
+				salStatesId: true
 			}
 		})
 
 		if (!sales || !sales.length) continue
 		for (const sale of sales) {
-			if (sale.type === 4) continue
-			if (sale.state === 3 || sale.state === 5) continue
-			if (!sale.aclId) continue
+			if (sale.salTypeDocumentId === 4) continue
+			if (sale.salStatesId === 3 || sale.salStatesId === 5) continue
+			if (!sale.companyId) continue
 			if (!sale.warehouseId) continue
 
-			const company = companiesMap.get(sale.aclId)
-			if (!company) continue
+			const company = companiesMap.get(sale.companyId)
+			if (!company?.aclId) continue
+			const createdAt = Number(sale.creationDateNumber ?? 0)
 
 			const warehouseUid = `${company.aclCode} - ${sale.warehouseId}`
 			const aclCode = `${company.aclCode}`
@@ -406,18 +407,18 @@ async function getDataWC(abstractSaleRepo: Repository<AbstractSale>, companiesRe
 			const wsd = warehousesSalesMap.get(warehouseUid)
 			if (!wsd) continue
 
-			wsd.lastSaleTs = Math.max(wsd.lastSaleTs, sale.createdAt)
-			if (sale.createdAt >= limitDateTs) {
-				wsd.amount += Number(sale.amount)
+			wsd.lastSaleTs = Math.max(wsd.lastSaleTs, createdAt)
+			if (createdAt >= limitDateTs) {
+				wsd.amount += Number(sale.amount ?? 0)
 				wsd.quantity += 1
 			}
 
 			const csd = companiesSalesMap.get(aclCode)
 			if (!csd) continue
 
-			csd.lastSaleTs = Math.max(csd.lastSaleTs, sale.createdAt)
-			if (sale.createdAt >= limitDateTs) {
-				csd.amount += Number(sale.amount)
+			csd.lastSaleTs = Math.max(csd.lastSaleTs, createdAt)
+			if (createdAt >= limitDateTs) {
+				csd.amount += Number(sale.amount ?? 0)
 				csd.quantity += 1
 			}
 		}
@@ -515,10 +516,10 @@ export async function updateNotionData(csmNodes: string[]) {
 	const aclCompanies = await groupByNodes(csmNodes)
 	for (const csmNode of csmNodes) {
 		const datasource = getDatasource(csmNode)
-		const abstractSaleRepo = datasource.sales.getRepository(AbstractSale)
+		const salesRepo = datasource.sales.getRepository(SalDocuments)
 		const csmCompanyRepo = datasource.sales.getRepository(ComCompanies)
 
-		const salesData = await getDataWC(abstractSaleRepo, csmCompanyRepo)
+		const salesData = await getDataWC(salesRepo, csmCompanyRepo)
 
 		const nodeCompanies = aclCompanies[csmNode]
 		if (!nodeCompanies) {
