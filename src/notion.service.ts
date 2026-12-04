@@ -438,6 +438,7 @@ async function getDataWC(abstractSaleRepo: Repository<AbstractSale>, companiesRe
 
 type NotionProperty = Record<string, unknown>
 type NotionProperties = Record<string, NotionProperty>
+type NotionPageUpdate = { pageId: string; properties: NotionProperties }
 
 async function updatePage(pageId: string, properties: NotionProperties) {
 	try {
@@ -473,10 +474,43 @@ async function updatePage(pageId: string, properties: NotionProperties) {
 	}
 }
 
+async function updatePages(updates: NotionPageUpdate[], rateLimit: { lastStart: number }) {
+	const active = new Map<string, Promise<void>>()
+	let firstError: unknown
+	let failed = false
+
+	try {
+		for (const { pageId, properties } of updates) {
+			// Preserve ordering if the same page appears more than once.
+			if (active.has(pageId)) await active.get(pageId)
+			while (active.size >= 3) await Promise.race(active.values())
+			const delay = 350 - (Date.now() - rateLimit.lastStart)
+			if (delay > 0) await Bun.sleep(delay)
+			if (failed) break
+
+			rateLimit.lastStart = Date.now()
+			const request = updatePage(pageId, properties)
+				.then(() => {})
+				.catch((error) => {
+					if (!failed) firstError = error
+					failed = true
+				})
+				.finally(() => {
+					active.delete(pageId)
+				})
+			active.set(pageId, request)
+		}
+	} finally {
+		await Promise.all(active.values())
+	}
+	if (failed) throw firstError
+}
+
 export async function updateNotionData(csmNodes: string[]) {
 	const nWarehouseMap = await getNotionWarehousesMap()
 	const nCompaniesMap = await getNotionCompaniesMap()
 	const now = new Date()
+	const rateLimit = { lastStart: 0 }
 
 	const aclCompanies = await groupByNodes(csmNodes)
 	for (const csmNode of csmNodes) {
@@ -491,6 +525,7 @@ export async function updateNotionData(csmNodes: string[]) {
 			console.log(`MISISNG_ACL_COMPANIES_NODE_${csmNode}`)
 			continue
 		}
+		const updates: NotionPageUpdate[] = []
 		for (const aclCompany of nodeCompanies) {
 			const pageId = nCompaniesMap.get(aclCompany.code)
 			const companyData = salesData.companies.get(aclCompany.code)
@@ -522,8 +557,7 @@ export async function updateNotionData(csmNodes: string[]) {
 					date: { start: new Date(companyData.lastSaleTs).toISOString() }
 				}
 			}
-			await updatePage(pageId, props)
-			await Bun.sleep(330)
+			updates.push({ pageId, properties: props })
 		}
 
 		for (const warehouseData of salesData.warehouses) {
@@ -532,19 +566,22 @@ export async function updateNotionData(csmNodes: string[]) {
 			if (!pageId) continue
 			console.log(`NOTION_UPDATER:UPDATING_WAREHOUSE_${pageId}_${warehouseData.uid} => ${warehouseData.quantity}`)
 
-			await updatePage(pageId, {
-				'Cantidad de ventas ultimo mes': {
-					number: warehouseData.quantity
-				},
-				'Fecha ultima actualizacion': {
-					date: { start: now.toISOString() }
-				},
-				'Total venta ultimo mes': {
-					number: warehouseData.amount
+			updates.push({
+				pageId,
+				properties: {
+					'Cantidad de ventas ultimo mes': {
+						number: warehouseData.quantity
+					},
+					'Fecha ultima actualizacion': {
+						date: { start: now.toISOString() }
+					},
+					'Total venta ultimo mes': {
+						number: warehouseData.amount
+					}
 				}
 			})
-			await Bun.sleep(330)
 		}
+		await updatePages(updates, rateLimit)
 	}
 
 	// TODO: actualizar orders,purchases,skus
